@@ -67,7 +67,7 @@ def box_crop(f, cellIDs, crop_edges=[-300e6, None, None, None, None, None]):
 def find_non_manifold_edges(vtk_polydata):
     '''
     vtkFeatureEdges points don't correspond to original polydata points
-     -> find non-manifold edges by manually going through cells 
+     -> find non-manifold edges by manually going through cells
         and save them with original point ids
     '''
     polydata = vtk_polydata.GetOutput()
@@ -100,7 +100,7 @@ def find_non_manifold_edges(vtk_polydata):
                 # edge is non-manifold if there are more than two cells connected
                 connected_cells = neighbour_cells.GetNumberOfIds()
                 if connected_cells > 1: # original cell is not included in neighbour cells
-                    
+
                     nm_line = vtk.vtkLine()
                     nm_line.GetPointIds().SetId(0, point_0)
                     nm_line.GetPointIds().SetId(1, point_1)
@@ -360,6 +360,91 @@ def make_volume_and_surface(
         print("No flags found, discarding timestep.")
         return 0
 
+    if True and volume_name == "magnetopause": # fill beta* magnetosphere plasmasheet area, TODO fix to work with box crop?
+        '''~plasmasheet: group cells by z-columns (xy-grid, multiple z values) to fill the plasmasheet region between lobes with magnetosphere flags'''
+        ps_flags = np.copy(final_flags)
+        print(np.sum(ps_flags))
+
+        # biggest cell dims from a cell
+        cid = f.get_cellid([-7.2e+07, 2.24e+08, 3.68e+08])
+
+
+        # to save sanity make sure that dx is that of the largest cell (min. refinement)
+        print(f.get_cell_dx(cid)) #dx,dy,dz
+        dx, _, _ = f.get_cell_dx(cid) # all should be same
+        dx = dx/2 # refinement
+        print(f.get_spatial_mesh_extent())
+        dims = f.get_spatial_mesh_extent()
+
+
+        xmin, ymin, zmin, xmax, ymax, zmax  = dims
+
+        coords = f.get_cell_coordinates(cellids)
+        original_indices = np.arange(len(coords))
+
+        ## only do cells located within the cropped box
+        valid = ((coords[:, 0] >= -300e6) & (coords[:, 0] <= -50e6) & (coords[:,2] <= 50e6) & (coords[:,2] >= -50e6)
+                & (coords[:,1] <= 150e6) & (coords[:,1] >= -150e6))
+        #xmin = -300e6
+        #cell_idx = np.arange(len(cellids))
+        #coords = coords[valid]
+
+        # make a "grid" on xy-plane: multiple z-points per grid cell (=z-columns)
+        # find xy-grid column
+        i = ((coords[:,0] - xmin) // dx).astype(int)
+        j = ((coords[:,1] - ymin) // dx).astype(int)
+
+        columns = np.column_stack((i,j))
+        order = np.lexsort((coords[:,2], j, i)) # sort by i's, j's and z-coordinates (gives index order)
+        # now we have the order where cells, cols are in order by column and z-coordinate
+        #cell_idx = cell_idx[order]
+        columns = columns[order]
+        z_sorted = coords[:, 2][order]
+        valid_sorted = valid[order]
+        original_indices = original_indices[order]
+
+        # flags in this order
+        flags_sorted = ps_flags[original_indices].copy()
+
+        # the sorted arrays are 1D but we can separate grid cells (columns) by the column (i,j) index
+        # get points where the column changes in the array by looking at duplicated column arrays where the other is shifted by one
+        # places where col i = col i+1 are True, otherwise false (so True is at end of column)
+        splits = np.any(columns[1:] != columns[:-1], axis=1)
+        starts = np.concatenate(([0], np.where(splits)[0]+1)) # column start indices
+        ends = np.concatenate((starts[1:], [len(columns)]))
+
+        # for each column, mark min and max positions (correspond to z-coordinate order)
+        # and flag cells in between
+        for start, end in zip(starts, ends):
+            # only look at cells inside the defined area
+            valid_positions = np.where(valid_sorted[start:end])[0]
+
+            if len(valid_positions) == 0:
+                continue
+
+            # find flagged cells within the valid area
+            flagged_inds = valid_positions[flags_sorted[start:end][valid_positions] == 1]
+
+            if len(flagged_inds) < 2:
+                continue
+
+            # cells between first and last 1-flag (in z-direction column)
+            min_idx = flagged_inds[0]
+            max_idx = flagged_inds[-1]
+            to_flag_inds = np.arange(min_idx + 1, max_idx)
+
+            # only flag cells inside valid area
+            to_flag_inds = to_flag_inds[valid_sorted[start + to_flag_inds]]
+
+            # map sorted indices back to original indices
+            original_inds = original_indices[start + to_flag_inds]
+            ps_flags[original_inds] = 1
+
+
+        print(np.sum(ps_flags))
+        final_flags = ps_flags
+
+
     # cropping the region should be done here if needed
     if crop is not False:
         crop_mask = box_crop(f, cellids, crop_edges=crop)
@@ -485,13 +570,13 @@ def make_volume_and_surface(
         print("after clean:")
         check_surface(vtk_polydata)
 
-        non_manifold_edges = find_non_manifold_edges(vtk_polydata)        
-        
+        non_manifold_edges = find_non_manifold_edges(vtk_polydata)
+
         # edge connectivity filter, outputs largest region using edge connectivity
         # and uses non-manifold edges as barrier edges (note: some non-manifold edges may remain)
-        vtk_connectivity_filter = vtk.vtkPolyDataEdgeConnectivityFilter() 
+        vtk_connectivity_filter = vtk.vtkPolyDataEdgeConnectivityFilter()
         vtk_connectivity_filter.SetInputConnection(vtk_polydata.GetOutputPort())
-        vtk_connectivity_filter.SetSourceData(non_manifold_edges) 
+        vtk_connectivity_filter.SetSourceData(non_manifold_edges)
         vtk_connectivity_filter.BarrierEdgesOn()
         vtk_connectivity_filter.SetExtractionModeToLargestRegion()
         vtk_connectivity_filter.Update()
@@ -578,14 +663,14 @@ def main():
 
 
     # possible inner areas:
-    do = {"inner_boundary": False,
-        "dayside_closed": False,
-        "nightside_closed": False,
-        "plasmasheet": False,
-        "lobes": False}
+    do = {"inner_boundary": True,
+        "dayside_closed": True,
+        "nightside_closed": True,
+        "plasmasheet": True,
+        "lobes": True}
 
 
-    # improvement could be made that all initial flags go to single dualgrid and separate from there 
+    # improvement could be made that all initial flags go to single dualgrid and separate from there
     # but that would require none of the regions depending on the others
 
     ########################################################################################
@@ -595,8 +680,9 @@ def main():
     condition_dict = []
 
     conditions = {
-        "vg_rho": [None, 500000], # 0.5*sw
+        #"vg_rho": [None, 500000], # 0.5*sw
         "vg_connection": 0.0,
+        "vg_beta_star": [0.0, 0.7]
     }
 
     conditions["operator"] = "or"
@@ -650,7 +736,7 @@ def main():
         # save surface
         surf_filen = outdir + areaname +"/FHA_{:07d}_".format(timeid) + areaname + "_surface.vtp"
         writer = vtk.vtkXMLPolyDataWriter()
-        writer.SetInputData(inner_surface) 
+        writer.SetInputData(inner_surface)
         writer.SetFileName(surf_filen)
         writer.Write()
 
@@ -665,7 +751,7 @@ def main():
         condition_dict = {
             "vg_connection": 0,
             ("vg_connection_coordinates_bw_x", "x"): [0, None],
-            ("vg_connection_coordinates_fw_x", "x"): [0, None] 
+            ("vg_connection_coordinates_fw_x", "x"): [0, None]
         }
 
 
@@ -700,7 +786,7 @@ def main():
         condition_dict = {
             "vg_connection": 0,
             ("vg_connection_coordinates_bw_x", "x"): [None, 0],
-            ("vg_connection_coordinates_fw_x", "x"): [None, 0] 
+            ("vg_connection_coordinates_fw_x", "x"): [None, 0]
         }
 
         nightside_flags, nightside_sdf, nightside_surface = make_volume_and_surface(
@@ -724,7 +810,7 @@ def main():
             pt.calculations.VariableInfo(nightside_sdf, "vg_SDF_"+areaname, "-", latex="", latexunits=""), "SpatialGrid", 1,)
 
         # nightside closed region flag: 4
-        final_flags[closed_flags == 1] = 4
+        final_flags[nightside_flags == 1] = 4
 
     ########################################################################################
     # PLASMASHEET
@@ -733,17 +819,18 @@ def main():
         variable_dict = {}
         condition_dict = {}
 
-        conditions = {"vg_beta": [1.0, None]}
+        conditions = {"vg_beta_star": [0.7, None],
+            "vg_connection": [0.1, None]} # not in closed-closed region
 
         variable_dict["SDF_magnetopause"] = magnetopause_sdf
         conditions_SDF_mpause = {"SDF_magnetopause": [None, 0.0]}  # SDF < 0: inside magnetopause surface
-        
-        variable_dict["SDF_dayside_closed"] = dayside_sdf
-        conditions_SDF_dayside = {"SDF_dayside_closed": [0.0, None]} # SDF > 0: outside closed regions
-        variable_dict["SDF_nightside_closed"] = nightside_sdf
-        conditions_SDF_nightside = {"SDF_nightside_closed": [0.0, None]} 
 
-        condition_dict = [conditions, conditions_SDF_mpause, conditions_SDF_dayside, conditions_SDF_nightside]
+        #variable_dict["SDF_dayside_closed"] = dayside_sdf
+        #conditions_SDF_dayside = {"SDF_dayside_closed": [0.0, None]} # SDF > 0: outside closed regions
+        #variable_dict["SDF_nightside_closed"] = nightside_sdf
+        #conditions_SDF_nightside = {"SDF_nightside_closed": [0.0, None]}
+
+        condition_dict = [conditions, conditions_SDF_mpause] #, conditions_SDF_dayside, conditions_SDF_nightside]
 
         plasmasheet_flags, plasmasheet_sdf, plasmasheet_surface = make_volume_and_surface(
                                                                     f,
@@ -772,23 +859,24 @@ def main():
     if do["lobes"]:
         areaname = "lobes" # inside magnetopause, outside plasmasheet and closed-closed fieldlines
 
-        variable_dict = {}
+        variable_dict = {"vg_connection": [0.1, None]} # not in closed-closed region
 
         variable_dict["SDF_magnetopause"] = magnetopause_sdf
         conditions_SDF = {"SDF_magnetopause": [None, 0.0]}
 
-        variable_dict["SDF_dayside_closed"] = dayside_sdf
-        conditions_SDF_dayside = {"SDF_dayside_closed": [0.0, None]} # SDF > 0: outside closed regions
-        variable_dict["SDF_nightside_closed"] = nightside_sdf
-        conditions_SDF_nightside = {"SDF_nightside_closed": [0.0, None]} 
+        #variable_dict["SDF_dayside_closed"] = dayside_sdf
+        #conditions_SDF_dayside = {"SDF_dayside_closed": [0.0, None]} # SDF > 0: outside closed regions
+        #variable_dict["SDF_nightside_closed"] = nightside_sdf
+        #conditions_SDF_nightside = {"SDF_nightside_closed": [0.0, None]}
 
-        variable_dict["SDF_plasmasheet"] = plasmasheet_SDF
+        variable_dict["SDF_plasmasheet"] = plasmasheet_sdf
         conditions_SDF3 = {"SDF_plasmasheet": [0.0, None]}
 
 
         # separate north and south lobes
         areaname = "lobe_N"
-        condition_dict_N = [conditions_SDF, conditions_SDF_dayside, conditions_SDF_nightside, conditions_SDF3, {("vg_b_vol", "x"): [0.0, None]}]
+        #condition_dict_N = [conditions_SDF, conditions_SDF_dayside, conditions_SDF_nightside, conditions_SDF3, {("vg_b_vol", "x"): [0.0, None]}]
+        condition_dict_N = [conditions_SDF, conditions_SDF3, {("vg_b_vol", "x"): [0.0, None]}]
 
         lobe_N_flags, lobe_N_sdf, lobe_N_surface = make_volume_and_surface(
                                                         f,
@@ -813,7 +901,7 @@ def main():
 
 
         areaname="lobe_S"
-        condition_dict_S = [conditions_SDF, conditions_SDF2, conditions_SDF3, {("vg_b_vol", "x"): [None, 0.0]}]
+        condition_dict_S = [conditions_SDF, conditions_SDF3, {("vg_b_vol", "x"): [None, 0.0]}]
         lobe_S_flags, lobe_S_sdf, lobe_S_surface = make_volume_and_surface(
                                                         f,
                                                         condition_dict_S,
@@ -824,7 +912,7 @@ def main():
         # save surface
         surf_filen = outdir + areaname +"/FHA_{:07d}_".format(timeid) + areaname + "_surface.vtp"
         writer = vtk.vtkXMLPolyDataWriter()
-        writer.SetInputData(lobe_S_surface) 
+        writer.SetInputData(lobe_S_surface)
         writer.SetFileName(surf_filen)
         writer.Write()
 
