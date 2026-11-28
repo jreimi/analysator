@@ -155,7 +155,7 @@ def make_volume_and_surface(
     volume_name="volume",
     convex=False,
     crop=False,
-    inner_boundary=False,
+    inner_boundary=True,
     return_sdf = True):
     """
     Create a volume and its outer surface from VLSV data.
@@ -694,7 +694,7 @@ def main():
                                         variable_dict,
                                         volume_name=areaname,
                                         crop = [-300e6, None, None, None, None, None],
-                                        inner_boundary = False)
+                                        inner_boundary = True)
 
     # save surface
     surf_filen = outdir + areaname +"/FHA_{:07d}_".format(timeid) + areaname + "_surface.vtp"
@@ -748,12 +748,18 @@ def main():
     if do["dayside_closed"]:
         areaname = "dayside_closed"
         variable_dict = {}
-        condition_dict = {
+        condition_dict_1 = {
             "vg_connection": 0,
-            ("vg_connection_coordinates_bw_x", "x"): [0, None],
-            ("vg_connection_coordinates_fw_x", "x"): [0, None]
         }
 
+        condition_dict_2 = {
+            "operator": "or",
+            ("vg_connection_coordinates_bw", "x"): [0, None],
+            ("vg_connection_coordinates_fw", "x"): [0, None]
+        }
+
+        condition_dict = [condition_dict_1, condition_dict_2] # between multiple dicts operator is "and"
+        # -> final conditions: where vg_connection is 0 AND (connection_coords_bw[0] > 0 OR connection_coords_fw[0] > 0)
 
         dayside_flags,dayside_sdf, dayside_surface = make_volume_and_surface(
                                             f,
@@ -783,11 +789,17 @@ def main():
     if do["nightside_closed"]:
         areaname = "nightside_closed"
         variable_dict = {}
-        condition_dict = {
+        condition_dict_1 = {
             "vg_connection": 0,
-            ("vg_connection_coordinates_bw_x", "x"): [None, 0],
-            ("vg_connection_coordinates_fw_x", "x"): [None, 0]
         }
+
+        condition_dict_2 = {
+            "operator": "or",
+            ("vg_connection_coordinates_bw", "x"): [None, 0],
+            ("vg_connection_coordinates_fw", "x"): [None, 0]
+        }
+
+        condition_dict = [condition_dict_1, condition_dict_2]
 
         nightside_flags, nightside_sdf, nightside_surface = make_volume_and_surface(
                                             f,
@@ -819,7 +831,8 @@ def main():
         variable_dict = {}
         condition_dict = {}
 
-        conditions = {"vg_beta_star": [0.7, None],
+        conditions = {"operator":"and", 
+            "vg_beta": [0.1, None], # PSBL > 0,1, plasmasheet beta >> 1
             "vg_connection": [0.1, None]} # not in closed-closed region
 
         variable_dict["SDF_magnetopause"] = magnetopause_sdf
@@ -859,7 +872,9 @@ def main():
     if do["lobes"]:
         areaname = "lobes" # inside magnetopause, outside plasmasheet and closed-closed fieldlines
 
-        variable_dict = {"vg_connection": [0.1, None]} # not in closed-closed region
+        conditions = {"operator": "and",
+                            "vg_connection": [0.1, None], # not in closed-closed region
+                            "vg_beta": [None, 0.1]} # reverese of plasmasheet/PSBL beta
 
         variable_dict["SDF_magnetopause"] = magnetopause_sdf
         conditions_SDF = {"SDF_magnetopause": [None, 0.0]}
@@ -869,14 +884,13 @@ def main():
         #variable_dict["SDF_nightside_closed"] = nightside_sdf
         #conditions_SDF_nightside = {"SDF_nightside_closed": [0.0, None]}
 
-        variable_dict["SDF_plasmasheet"] = plasmasheet_sdf
-        conditions_SDF3 = {"SDF_plasmasheet": [0.0, None]}
-
+        #variable_dict["SDF_plasmasheet"] = plasmasheet_sdf
+        #conditions_SDF3 = {"SDF_plasmasheet": [0.0, None]}
 
         # separate north and south lobes
         areaname = "lobe_N"
         #condition_dict_N = [conditions_SDF, conditions_SDF_dayside, conditions_SDF_nightside, conditions_SDF3, {("vg_b_vol", "x"): [0.0, None]}]
-        condition_dict_N = [conditions_SDF, conditions_SDF3, {("vg_b_vol", "x"): [0.0, None]}]
+        condition_dict_N = [conditions, conditions_SDF, {("vg_b_vol", "x"): [0.0, None]}]
 
         lobe_N_flags, lobe_N_sdf, lobe_N_surface = make_volume_and_surface(
                                                         f,
@@ -901,7 +915,7 @@ def main():
 
 
         areaname="lobe_S"
-        condition_dict_S = [conditions_SDF, conditions_SDF3, {("vg_b_vol", "x"): [None, 0.0]}]
+        condition_dict_S = [conditions, conditions_SDF, {("vg_b_vol", "x"): [None, 0.0]}]
         lobe_S_flags, lobe_S_sdf, lobe_S_surface = make_volume_and_surface(
                                                         f,
                                                         condition_dict_S,
