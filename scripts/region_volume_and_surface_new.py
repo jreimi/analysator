@@ -663,7 +663,8 @@ def main():
 
 
     # possible inner areas:
-    do = {"inner_boundary": True,
+    do = {"magnetopause": True,
+        "inner_boundary": True,
         "dayside_closed": True,
         "nightside_closed": True,
         "plasmasheet": True,
@@ -675,39 +676,40 @@ def main():
 
     ########################################################################################
     # MAGNETOPAUSE
-    areaname="magnetopause"
-    variable_dict = {}
-    condition_dict = []
+    if do["magnetopause"]:
+        areaname="magnetopause"
+        variable_dict = {}
+        condition_dict = []
 
-    conditions = {
-        #"vg_rho": [None, 500000], # 0.5*sw
-        "vg_connection": 0.0,
-        "vg_beta_star": [0.0, 0.7]
-    }
+        conditions = {
+            #"vg_rho": [None, 500000], # 0.5*sw
+            "vg_connection": 0.0,
+            "vg_beta_star": [0.0, 0.7]
+        }
 
-    conditions["operator"] = "or"
-    condition_dict.append(conditions)
+        conditions["operator"] = "or"
+        condition_dict.append(conditions)
 
-    magnetopause_flags, magnetopause_sdf, magnetopause_surface = make_volume_and_surface(
-                                        f,
-                                        condition_dict,
-                                        variable_dict,
-                                        volume_name=areaname,
-                                        crop = [-300e6, None, None, None, None, None],
-                                        inner_boundary = True)
+        magnetopause_flags, magnetopause_sdf, magnetopause_surface = make_volume_and_surface(
+                                            f,
+                                            condition_dict,
+                                            variable_dict,
+                                            volume_name=areaname,
+                                            crop = [-300e6, None, None, None, None, None],
+                                            inner_boundary = True)
 
-    # save surface
-    surf_filen = outdir + areaname +"/FHA_{:07d}_".format(timeid) + areaname + "_surface.vtp"
-    writer = vtk.vtkXMLPolyDataWriter()
-    writer.SetInputData(magnetopause_surface)
-    writer.SetFileName(surf_filen)
-    writer.Write()
+        # save surface
+        surf_filen = outdir + areaname +"/FHA_{:07d}_".format(timeid) + areaname + "_surface.vtp"
+        writer = vtk.vtkXMLPolyDataWriter()
+        writer.SetInputData(magnetopause_surface)
+        writer.SetFileName(surf_filen)
+        writer.Write()
 
-    # save SDF
-    vlsv_writer.write_variable_info(
-        pt.calculations.VariableInfo(magnetopause_sdf, "vg_SDF_"+areaname, "-", latex="", latexunits=""), "SpatialGrid", 1,)
+        # save SDF
+        vlsv_writer.write_variable_info(
+            pt.calculations.VariableInfo(magnetopause_sdf, "vg_SDF_"+areaname, "-", latex="", latexunits=""), "SpatialGrid", 1,)
 
-    final_flags = magnetopause_flags # magnetosphere: 0=outside, 1=inside
+        final_flags = magnetopause_flags # magnetosphere: 0=outside, 1=inside
 
 
     ########################################################################################
@@ -731,7 +733,7 @@ def main():
                                             volume_name=areaname,
                                             crop = [-300e6, None, None, None, None, None],
                                             inner_boundary=False,
-                                            return_sdf=False)
+                                            return_sdf=True)
 
         # save surface
         surf_filen = outdir + areaname +"/FHA_{:07d}_".format(timeid) + areaname + "_surface.vtp"
@@ -739,6 +741,10 @@ def main():
         writer.SetInputData(inner_surface)
         writer.SetFileName(surf_filen)
         writer.Write()
+
+        # save SDF
+        vlsv_writer.write_variable_info(
+        pt.calculations.VariableInfo(inner_sdf, "vg_SDF_"+areaname, "-", latex="", latexunits=""), "SpatialGrid", 1,)
 
         # inner boundary inside region flag: 2
         final_flags[inner_flags == 1] = 2
@@ -835,15 +841,19 @@ def main():
             "vg_beta": [0.1, None], # PSBL > 0,1, plasmasheet beta >> 1
             "vg_connection": [0.1, None]} # not in closed-closed region
 
-        variable_dict["SDF_magnetopause"] = magnetopause_sdf
-        conditions_SDF_mpause = {"SDF_magnetopause": [None, 0.0]}  # SDF < 0: inside magnetopause surface
+        #variable_dict["SDF_magnetopause"] = magnetopause_sdf
+        #conditions_SDF_mpause = {"SDF_magnetopause": [None, 0.0]}  # SDF < 0: inside magnetopause surface
+
+        # use initial flags for condition as long as SDFs are broken
+        variable_dict[mpause_flags] = mangetopause_flags
+        conditions_mpause = {"mpause_flags": 1.0}
 
         #variable_dict["SDF_dayside_closed"] = dayside_sdf
         #conditions_SDF_dayside = {"SDF_dayside_closed": [0.0, None]} # SDF > 0: outside closed regions
         #variable_dict["SDF_nightside_closed"] = nightside_sdf
         #conditions_SDF_nightside = {"SDF_nightside_closed": [0.0, None]}
 
-        condition_dict = [conditions, conditions_SDF_mpause] #, conditions_SDF_dayside, conditions_SDF_nightside]
+        condition_dict = [conditions, conditions_mpause] #, conditions_SDF_dayside, conditions_SDF_nightside]
 
         plasmasheet_flags, plasmasheet_sdf, plasmasheet_surface = make_volume_and_surface(
                                                                     f,
@@ -876,8 +886,12 @@ def main():
                             "vg_connection": [0.1, None], # not in closed-closed region
                             "vg_beta": [None, 0.1]} # reverese of plasmasheet/PSBL beta
 
-        variable_dict["SDF_magnetopause"] = magnetopause_sdf
-        conditions_SDF = {"SDF_magnetopause": [None, 0.0]}
+        #variable_dict["SDF_magnetopause"] = magnetopause_sdf
+        #conditions_SDF = {"SDF_magnetopause": [None, 0.0]}
+
+        # use initial flags for condition as long as SDFs are broken
+        variable_dict[mpause_flags] = mangetopause_flags
+        conditions_mpause = {"mpause_flags": 1.0}
 
         #variable_dict["SDF_dayside_closed"] = dayside_sdf
         #conditions_SDF_dayside = {"SDF_dayside_closed": [0.0, None]} # SDF > 0: outside closed regions
@@ -890,7 +904,7 @@ def main():
         # separate north and south lobes
         areaname = "lobe_N"
         #condition_dict_N = [conditions_SDF, conditions_SDF_dayside, conditions_SDF_nightside, conditions_SDF3, {("vg_b_vol", "x"): [0.0, None]}]
-        condition_dict_N = [conditions, conditions_SDF, {("vg_b_vol", "x"): [0.0, None]}]
+        condition_dict_N = [conditions, conditions_mpause, {("vg_b_vol", "x"): [0.0, None]}]
 
         lobe_N_flags, lobe_N_sdf, lobe_N_surface = make_volume_and_surface(
                                                         f,
@@ -915,7 +929,7 @@ def main():
 
 
         areaname="lobe_S"
-        condition_dict_S = [conditions, conditions_SDF, {("vg_b_vol", "x"): [None, 0.0]}]
+        condition_dict_S = [conditions, conditions_mpause, {("vg_b_vol", "x"): [None, 0.0]}]
         lobe_S_flags, lobe_S_sdf, lobe_S_surface = make_volume_and_surface(
                                                         f,
                                                         condition_dict_S,
