@@ -25,7 +25,7 @@ from vtk.util.numpy_support import vtk_to_numpy, numpy_to_vtk
 
 
 
-def calculate_energies(fn, in_surface_fn, out_surface_flux_fn, in_SDF_fn, out_energy_vlsv_fn, out_csv):
+def calculate_energies(fn, areaname, calculate_in_surface_fn, out_surface_flux_fn, in_SDF_fn, out_energy_vlsv_fn, out_csv):
     """
     Calculate energy fluxes through a surface and energies within a volume.
 
@@ -207,7 +207,7 @@ def calculate_energies(fn, in_surface_fn, out_surface_flux_fn, in_SDF_fn, out_en
     # save surface polydata to file
     writer = vtk.vtkXMLPolyDataWriter()
     writer.SetFileName(out_surface_flux_fn)
-    writer.SetInputConnection(vtk_polydata.GetOutputPort())
+    writer.SetInputData(vtk_polydata)
     writer.Write()
 
     # VOLUME
@@ -217,7 +217,7 @@ def calculate_energies(fn, in_surface_fn, out_surface_flux_fn, in_SDF_fn, out_en
     f = pt.vlsvfile.VlsvReader(file_name=fn)
     # volume flags from SDF file
     f_SDF = pt.vlsvfile.VlsvReader(file_name=in_SDF_fn)
-    region_SDF = f_SDF.read_variable("SDF")
+    region_SDF = f_SDF.read_variable("vg_SDF_"+areaname)
     region_flags = np.where(region_SDF <= 0, 1, 0) # make region from SDF (assume that SDF is accurate)
 
 
@@ -389,7 +389,7 @@ def main():
         timeid = int(sys.argv[1])
         areaname = sys.argv[2]
     else:
-        timeid = 1300
+        timeid = 1200
         areaname = "magnetopause"
 
     print("index:", str(timeid))
@@ -397,18 +397,18 @@ def main():
     datafilen = "/home/group/spacephysics/vlasiator/data/L0/3D/FHA/bulk1/bulk1.{:07d}.vlsv".format(timeid)
 
     # .vtp and .vlsv files where surface PolyData and signed distance to surface are stored
-    in_path = "/turso/group/spacephysics/vlasiator/data/L1/3D/FHA/region_ids/"+areaname+"/"
-    SDF_vlsv = in_path+"FHA_{:07d}_".format(timeid)+areaname+"_SDF.vlsv"
+    in_path = "gradu/regions/"+areaname+"/"
+    SDF_vlsv = "gradu/regions/SDFs/"+"FHA_{:07d}_".format(timeid)+"regions.vlsv"
     surface_vtp = in_path+"FHA_{:07d}_".format(timeid)+areaname+"_surface.vtp"
 
     # .vtp, .vlsv, and .csv files where the results (surface fluxes, volume energies, timestep results) will be saved
-    out_path = "FHAenergies/final/"+areaname+"/"
-    surface_flux_vtp = out_path+"FHA_{:07d}_".format(timeid)+areaname+"_surface_flux.vtp"
-    energy_volume_vlsv = out_path+"FHA_{:07d}_".format(timeid)+areaname+"_energy_density.vlsv"
+    out_path = "gradu/energies/"+areaname+"/"
+    surface_flux_vtp = out_path+"FHA_{:07d}_".format(timeid)+areaname+"_surface_fluxes.vtp"
+    energy_volume_vlsv = out_path+"FHA_{:07d}_".format(timeid)+areaname+"_energy_densities.vlsv"
     out_csv = out_path+"energies.csv"
 
 
-    calculate_energies(datafilen, surface_vtp, surface_flux_vtp, SDF_vlsv, energy_volume_vlsv, out_csv)
+    calculate_energies(datafilen, areaname, surface_vtp, surface_flux_vtp, SDF_vlsv, energy_volume_vlsv, out_csv)
 
 
 
