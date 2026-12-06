@@ -5,12 +5,15 @@
 
     .. code-block:: python
 
-        calculate_energies(fn = "bulkfile.vlsv",
-            in_surface_fn = "surface.vtp",
-            out_surface_flux_fn = "surface_flux.vtp",
-            in_SDF_fn = "surface_SDF.vlsv",
-            out_energy_vlsv_fn = "region_energies.vlsv",
-            out_csv = "energies.csv")
+        calculate_energy_fluxes(fn = "bulkfile.vlsv",
+                                in_surface_fn = "surface.vtp",
+                                out_surface_flux_fn = "surface_flux.vtp",
+                                out_csv = "energies.csv")
+        
+        calculate_energy_densities(fn = "bulkfile.vlsv",
+                                in_SDF_fn = "surface_SDF.vlsv",
+                                out_energy_vlsv_fn = "region_energies.vlsv",
+                                out_csv = "energies.csv")
 
 """
 
@@ -25,9 +28,9 @@ from vtk.util.numpy_support import vtk_to_numpy, numpy_to_vtk
 
 
 
-def calculate_energies(fn, areaname, calculate_in_surface_fn, out_surface_flux_fn, in_SDF_fn, out_energy_vlsv_fn, out_csv):
+def calculate_energy_fluxes(fn, areaname, in_surface_fn, out_surface_flux_fn, out_csv):
     """
-    Calculate energy fluxes through a surface and energies within a volume.
+    Calculate energy fluxes through a surface.
 
     The surface flux is calculated using data interpolated at the cell centers
     of the VTK surface.
@@ -35,8 +38,6 @@ def calculate_energies(fn, areaname, calculate_in_surface_fn, out_surface_flux_f
     :param fn: Name of the .vlsv data file to be read by vlsvReader for variables and datareducers.
     :param in_surface_fn: Name of the input .vtp file containing the VTK PolyData object describing the surface.
     :param out_surface_flux_fn: Name of the .vtp output file for the calculated surface energy fluxes.
-    :param in_SDF_fn: Name of the .vlsv input file containing the signed distance function SDF named "SDF".
-    :param out_energy_vlsv_fn: Name of the output .vlsv file containing the calculated energies within the volume.
     :param out_csv: Name of the output CSV file containing the calculated energy values.
     """
 
@@ -210,8 +211,61 @@ def calculate_energies(fn, areaname, calculate_in_surface_fn, out_surface_flux_f
     writer.SetInputData(vtk_polydata)
     writer.Write()
 
-    # VOLUME
-    # Calculate energies in the volume too
+
+    if True: # uses pandas for convenience, could be done with manual csv write if needed
+        import pandas as pd
+        simtime = int(f.read_parameter("time"))
+         # save *everything*
+        data_dict = {"K through surface [J/s]":np.sum(K_cell_flux),#, axis=0),
+             "S through surface [J/s]":np.sum(S_cell_flux),#, axis=0),
+             "H through surface [J/s]":np.sum(H_cell_flux),#, axis=0),
+             "kinetic flux through surface [J/s]":np.sum(kinetic_cell_flux),#, axis=0),
+             "thermal flux through surface [J/s]":np.sum(thermal_cell_flux),#, axis=0),
+             "pressure flux through surface [J/s]":np.sum(pressure_work_cell_flux), # this could be named better
+
+             "Kinetic escape [J/s]": np.sum(kinetic_escape),
+             "Kinetic injection [J/s]": np.sum(kinetic_injection),
+             "Thermal escape [J/s]": np.sum(thermal_escape),
+             "Thermal injection [J/s]": np.sum(thermal_injection),
+             "Pressure escape [J/s]": np.sum(pressure_work_escape),
+             "Pressure injection [J/s]": np.sum(pressure_work_injection),
+             "Poynting escape [J/s]": np.sum(S_escape),
+             "Poynting injection [J/s]": np.sum(S_injection),
+             "Hydrodynamic escape [J/s]": np.sum(H_escape),
+             "Hydrodynamic injection [J/s]": np.sum(H_injection),
+             "Total escape [J/s]": np.sum(K_escape),
+             "Total injection [J/s]": np.sum(K_injection),
+             "Total surface area [m^2]": np.sum(areas)
+            }
+
+        try: # existing file
+            df = pd.read_csv(out_csv, index_col="time")
+        except FileNotFoundError: # new file
+            df = pd.DataFrame()
+            df.index.name = "time"
+
+        for col in data_dict:
+            if col not in df.columns:
+                df[col] = np.nan
+
+        df.loc[simtime, data_dict.keys()] = data_dict.values()
+        df.sort_index(inplace=True)
+
+        df.to_csv(out_csv, index=True, float_format="%.17e")
+
+
+def calculate_energy_densities(fn, areaname, in_SDF_fn, out_energy_vlsv_fn, out_csv):
+    """
+    Calculate energies within a volume.
+
+    The surface flux is calculated using data interpolated at the cell centers
+    of the VTK surface.
+
+    :param fn: Name of the .vlsv data file to be read by vlsvReader for variables and datareducers.
+    :param in_SDF_fn: Name of the .vlsv input file containing the signed distance function SDF named "vg_SDF_"+areaname.
+    :param out_energy_vlsv_fn: Name of the output .vlsv file containing the calculated energies within the volume.
+    :param out_csv: Name of the output CSV file containing the calculated energy values.
+    """
 
     # datafile reader
     f = pt.vlsvfile.VlsvReader(file_name=fn)
@@ -232,6 +286,8 @@ def calculate_energies(fn, areaname, calculate_in_surface_fn, out_surface_flux_f
     P_th = f.read_variable("vg_pressure", cellids=region_cellids)
     P_dyn = f.read_variable("vg_pdyn", cellids=region_cellids)
     P_mag = f.read_variable("vg_p_magnetic", cellids=region_cellids)
+
+    # energy densities at each cell
     U_th = (P_th)/((5/3)-1)
     U_kin = (0.5)*(P_dyn) # vg_pdyn = rho_m*V^2
     U_mag = P_mag # vg_p_magnetic = B / 2.0 / mu_0
@@ -250,6 +306,12 @@ def calculate_energies(fn, areaname, calculate_in_surface_fn, out_surface_flux_f
     Eth_tot = np.sum(E_th)
     Ekin_tot = np.sum(E_kin)
     Total_Energy = Emag_tot+Eth_tot+Ekin_tot
+
+    # average energy densities
+    U_th_avg = Eth_tot/V_tot
+    U_mag_avg = Emag_tot/V_tot
+    U_kin_avg = Ekin_tot/V_tot
+    U_tot_avg = Total_Energy/V_tot
 
 
     # also save energy fluxes (not through surface, just at all points)
@@ -308,7 +370,7 @@ def calculate_energies(fn, areaname, calculate_in_surface_fn, out_surface_flux_f
         # write to vlsv file
         vlsv_writer = pt.vlsvfile.VlsvWriter(f, out_energy_vlsv_fn)
         vlsv_writer.copy_variables_list(f, ["CellID", "vg_rho"])
-        vlsv_writer.copy_variables_list(f_SDF, ["SDF"])
+        vlsv_writer.copy_variables_list(f_SDF, ["vg_SDF_"+areaname])
         vlsv_writer.write_variable_info(pt.calculations.VariableInfo(U_thermal, "U_thermal", "J/m3", latex="", latexunits=""),"SpatialGrid",1,)
         vlsv_writer.write_variable_info(pt.calculations.VariableInfo(U_kinetic, "U_kinetic", "J/m3", latex="", latexunits=""),"SpatialGrid",1,)
         vlsv_writer.write_variable_info(pt.calculations.VariableInfo(U_magnetic, "U_magnetic", "J/m3", latex="", latexunits=""),"SpatialGrid",1,)
@@ -330,35 +392,19 @@ def calculate_energies(fn, areaname, calculate_in_surface_fn, out_surface_flux_f
         import pandas as pd
         simtime = int(f.read_parameter("time"))
          # save *everything*
-        data_dict = {"K through surface [J/s]":np.sum(K_cell_flux),#, axis=0),
-             "S through surface [J/s]":np.sum(S_cell_flux),#, axis=0),
-             "H through surface [J/s]":np.sum(H_cell_flux),#, axis=0),
-             "kinetic flux through surface [J/s]":np.sum(kinetic_cell_flux),#, axis=0),
-             "thermal flux through surface [J/s]":np.sum(thermal_cell_flux),#, axis=0),
-             "pressure flux through surface [J/s]":np.sum(pressure_work_cell_flux), # this could be named better
+        data_dict = {"E thermal [J]": Eth_tot,
+             "E kinetic [J]": Ekin_tot,
+             "E magnetic [J]": Emag_tot,
+             "E total [J]": Total_Energy,
 
-             "Kinetic escape [J/s]": np.sum(kinetic_escape),
-             "Kinetic injection [J/s]": np.sum(kinetic_injection),
-             "Thermal escape [J/s]": np.sum(thermal_escape),
-             "Thermal injection [J/s]": np.sum(thermal_injection),
-             "Pressure escape [J/s]": np.sum(pressure_work_escape),
-             "Pressure injection [J/s]": np.sum(pressure_work_injection),
-             "Poynting escape [J/s]": np.sum(S_escape),
-             "Poynting injection [J/s]": np.sum(S_injection),
-             "Hydrodynamic escape [J/s]": np.sum(H_escape),
-             "Hydrodynamic injection [J/s]": np.sum(H_injection),
-             "Total escape [J/s]": np.sum(K_escape),
-             "Total injection [J/s]": np.sum(K_injection),
-
-             "U thermal [J]": Eth_tot,
-             "U kinetic [J]": Ekin_tot,
-             "U magnetic [J]": Emag_tot,
-             "U total [J]": Total_Energy,
+             "U thermal (average) [J/m^3]": U_th_avg,
+             "U kinetic (average) [J/m^3]": U_kin_avg,
+             "U magnetic (average) [J/m^3]": U_mag_avg,
+             "U total (average) [J/m^3]": U_tot_avg,
 
              "Pressure strain over volume [J/s]": p_strain_vol,
              "j.E over volume [J/s]": j_dot_E_vol,
              "Total region volume [m^3]": V_tot,
-             "Total surface area [m^2]": np.sum(areas)
             }
 
         try: # existing file
@@ -380,35 +426,43 @@ def calculate_energies(fn, areaname, calculate_in_surface_fn, out_surface_flux_f
 
 def main():
 
-    # possible command line arguments: bulkfile index, areaname
+    # possible command line arguments: bulkfile index, region name or "all"
 
     if len(sys.argv) == 2:
         timeid = int(sys.argv[1])
-        areaname = "magnetopause"
+        region = "magnetopause"
     elif len(sys.argv) == 3:
         timeid = int(sys.argv[1])
-        areaname = sys.argv[2]
+        region = sys.argv[2]
     else:
         timeid = 1200
-        areaname = "magnetopause"
+        region = "magnetopause"
 
-    print("index:", str(timeid))
+    if region == "all":
+        areanames = ["magnetopause", "inner_boundary", "dayside_closed", "nightside_closed", "plasmasheet", "lobe_N", "lobe_S"]
+    else:
+        areanames = [region]
 
-    datafilen = "/home/group/spacephysics/vlasiator/data/L0/3D/FHA/bulk1/bulk1.{:07d}.vlsv".format(timeid)
+    for areaname in areanames:
+        print("index:", str(timeid))
+        print("region:", areaname)
 
-    # .vtp and .vlsv files where surface PolyData and signed distance to surface are stored
-    in_path = "gradu/regions/"+areaname+"/"
-    SDF_vlsv = "gradu/regions/SDFs/"+"FHA_{:07d}_".format(timeid)+"regions.vlsv"
-    surface_vtp = in_path+"FHA_{:07d}_".format(timeid)+areaname+"_surface.vtp"
+        datafilen = "/home/group/spacephysics/vlasiator/data/L0/3D/FHA/bulk1/bulk1.{:07d}.vlsv".format(timeid)
 
-    # .vtp, .vlsv, and .csv files where the results (surface fluxes, volume energies, timestep results) will be saved
-    out_path = "gradu/energies/"+areaname+"/"
-    surface_flux_vtp = out_path+"FHA_{:07d}_".format(timeid)+areaname+"_surface_fluxes.vtp"
-    energy_volume_vlsv = out_path+"FHA_{:07d}_".format(timeid)+areaname+"_energy_densities.vlsv"
-    out_csv = out_path+"energies.csv"
+        # .vtp and .vlsv files where surface PolyData and signed distance to surface are stored
+        in_path = "gradu/regions/"+areaname+"/"
+        SDF_vlsv = "gradu/regions/SDFs/"+"FHA_{:07d}_".format(timeid)+"regions.vlsv"
+        surface_vtp = in_path+"FHA_{:07d}_".format(timeid)+areaname+"_surface.vtp"
+
+        # .vtp, .vlsv, and .csv files where the results (surface fluxes, volume energies, timestep results) will be saved
+        out_path = "gradu/energies/"+areaname+"/"
+        surface_flux_vtp = out_path+"FHA_{:07d}_".format(timeid)+areaname+"_surface_fluxes.vtp"
+        energy_volume_vlsv = out_path+"FHA_{:07d}_".format(timeid)+areaname+"_energy_densities.vlsv"
+        out_csv = out_path+"energies.csv"
 
 
-    calculate_energies(datafilen, areaname, surface_vtp, surface_flux_vtp, SDF_vlsv, energy_volume_vlsv, out_csv)
+        calculate_energy_fluxes(datafilen, areaname, surface_vtp, surface_flux_vtp, out_csv)
+        calculate_energy_densities(datafilen, areaname, SDF_vlsv, energy_volume_vlsv, out_csv)
 
 
 
