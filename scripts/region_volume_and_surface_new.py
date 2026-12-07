@@ -44,7 +44,7 @@ def box_crop(f, cellIDs, crop_edges=[-300e6, None, None, None, None, None]):
         :returns: 0/1 mask in input order of cellIDs.
     """
     mesh_edges = f.get_spatial_mesh_extent()
-    print(mesh_edges)
+    #print(mesh_edges)
     coords = f.get_cell_coordinates(cellIDs)
     res = np.ones((len(coords)), dtype=int)
 
@@ -145,25 +145,15 @@ def check_surface(surface):
     fe2.Update()
     print("boundary:", fe2.GetOutput().GetNumberOfCells())
 
-
-
-
-def make_volume_and_surface(
+def make_flags(
     f,
     condition_dicts,
     variable_dict={},
     volume_name="volume",
-    convex=False,
     crop=False,
-    inner_boundary=True,
-    return_sdf = True):
-    """
-    Create a volume and its outer surface from VLSV data.
-
-    The volume consists of VLSV simulation cells that satisfy the specified
-    variable-value conditions. The resulting surface is saved as VTK polydata to .vtp file,
-    and volume is saved to .vlsv file as signed distances ("SDF") from all simulation cells to surface.
-
+    inner_boundary=True,):
+    '''Makes array of 1 or 0 -valued flags based on conditions given to simulation cells.
+    
     Conditions are specified as one or more dictionaries. Each dictionary defines one set of conditions
     that is evaluated for every cell. If multiple condition dictionaries are provided, a cell must
     satisfy all dictionaries to be included in the final volume.
@@ -205,22 +195,20 @@ def make_volume_and_surface(
         empty dictionary.
     :param volume_name: Name of the volume. The corresponding surface is
         named "volume_name" in the .vtp file. Defaults to "volume".
-    :param convex: If ``True``, use VTK's vtkDelaunay3D  to create the convex
-        hull of the selected volume, producing an outer convex surface.
-        Defaults to ``False``.
     :param crop: Defaults to ``False``. A 6-length list of distances in meters
         can be given to crop initial region at some axis value.
         Axes are [negx, negy, negz, posx, posy, posz], and any can be set as
         None for no crop in that direction.
     :param inner_boundary: Whether to exclude the inner boundary at some distance
         from Earth. Defaults to ``False``. If ``True``, or float, initial
-        flags are set to 0 within ... m (``True``) or the given distance
-        (float, in meters) from the Earth.
-    :returns: TODO
-    """
+        flags are set to 0 within 5.7e6 m (``True``) or the given distance
+        (float, in meters) from origin.
+    :returns: An array in the size of f.read_variable("CellID"), where each
+        element is a value of 1 or 0. Value 1 means that cell satisfies
+        the given conditions.
+    '''
 
     cellids = f.read_variable("CellID")
-    volname_init = volume_name+"_initial"
 
     # get all vlsvgrid points
     query_points = f.get_cell_coordinates(cellids)
@@ -441,7 +429,7 @@ def make_volume_and_surface(
             ps_flags[original_inds] = 1
 
 
-        print(np.sum(ps_flags))
+        #print(np.sum(ps_flags))
         final_flags = ps_flags
 
 
@@ -461,15 +449,45 @@ def make_volume_and_surface(
         norms = np.linalg.norm(coords, axis=1)
         final_flags[norms <= rad] = 0
 
+    return final_flags
 
-    # now that we have the flags, let's move to vtk
+
+def make_volume_and_surface(
+    f,
+    flag_dict,
+    return_sdf = True):
+    """
+    Create volumes and their outer surfaces from VLSV data.
+
+    The volumes consists of VLSV simulation cells that are given as 0/1 flags.
+    The resulting surfaces are returned as VTK polydata,
+    and volumes are returned as array of signed distances ("SDF") from all simulation cells to surface.
+    SDF sign is negative inside the surface.
+
+    :param f: VlsvReader object for (L1) VLSV bulk file.
+    :param flag_dict: Dictionary with volume names as keys and arrays 
+            of 0/1 flags (flag for each simulation cell) as items.
+    :param return_sdf: Defaults to ``True``. Whether to calculate and return
+            signed distances to surfaces.
+    :returns: Dictionary of form {"area_name": [sdf_array, vtk_polydata], ...}
+    """
+    cellids = f.read_variable("CellID")
+    query_points = f.get_cell_coordinates(cellids)
+
+    # get region names and flags from given dictionary
+
+    # flags to vtk
     # add volume to vtk grid
     vtkreader = pt.vlsvfile.VlsvVtkReader()
     vtkreader.SetReader(f)
-    f.add_cached_variable(final_flags, volume_name)
+    for volume_name, final_flags in flag_dict.items():
+        print(np.sum(final_flags))
+        f.add_cached_variable(final_flags, volume_name)
+    
     vtkreader.Update()
     vtkreader.addArrayFromVlsv("cellid")
-    vtkreader.addArrayFromVlsv(volume_name)
+    for volume_name, final_flags in flag_dict.items():
+        vtkreader.addArrayFromVlsv(volume_name)
     vtkreader.Modified()
     vtkreader.Update()
 
@@ -479,164 +497,171 @@ def make_volume_and_surface(
     vtkreader.Update()
     dualgrid.Update()
 
-    # separate volume using flags
-    threshold = vtk.vtkThreshold()
-    threshold.SetInputArrayToProcess(
-        0, 0, 0, vtk.vtkDataObject.FIELD_ASSOCIATION_POINTS, volume_name
-    )
-    threshold.SetInputData(dualgrid.GetOutput())
-    threshold.SetUpperThreshold(1.0)
-    threshold.SetLowerThreshold(1.0)
-    threshold.Update()
+    # results dictionary
+    results = {}
 
-    # make outer surface out of the thresholded volume
-    surf = vtk.vtkDataSetSurfaceFilter()
-    surf.SetInputConnection(threshold.GetOutputPort())
-    surf.Update()
-    surface = surf.GetOutput()# save surface
-    if True: #tf is this?
-        #init_surf_filen = outdir + "FHA_{:07d}_".format(timeid) + areaname + "_initial_surface.vtp"
-        writer = vtk.vtkXMLPolyDataWriter()
-        writer.SetInputData(surface) # check this
-        writer.SetFileName("gradu/tests/initial_surface.vtp")
-        writer.Write()
+    # now separate different regions
+    for volume_name in flag_dict.keys():
+        print("Making surface:", volume_name)
 
-        # save SDF
-        #vlsv_writer.write_variable_info(
-        #    pt.calculations.VariableInfo(sdf, "vg_SDF_"+areaname, "-", latex="", latexunits=""), "SpatialGrid", 1,)
+        # separate volume using flags
+        threshold = vtk.vtkThreshold()
+        threshold.SetInputArrayToProcess(
+            0, 0, 0, vtk.vtkDataObject.FIELD_ASSOCIATION_POINTS, volume_name
+        )
+        threshold.SetInputData(dualgrid.GetOutput())
+        threshold.SetUpperThreshold(1.0)
+        threshold.SetLowerThreshold(1.0)
+        threshold.Update()
 
-        #final_flags = flags # magnetosphere: 0=outside, 1=inside
-    vtk_polydata = surf
-    print("initial surface:")
+        # make outer surface out of the thresholded volume
+        surf = vtk.vtkDataSetSurfaceFilter()
+        surf.SetInputConnection(threshold.GetOutputPort())
+        surf.Update()
+        surface = surf.GetOutput()
+        if False: # save the initial surface
+            writer = vtk.vtkXMLPolyDataWriter()
+            writer.SetInputData(surface)
+            writer.SetFileName("gradu/tests/initial_surface.vtp")
+            writer.Write()
 
-    check_surface(surf)
+            # save SDF
+            #vlsv_writer.write_variable_info(
+            #    pt.calculations.VariableInfo(sdf, "vg_SDF_"+areaname, "-", latex="", latexunits=""), "SpatialGrid", 1,)
 
-    trisurf = vtk.vtkTriangleFilter()
-    trisurf.SetInputConnection(vtk_polydata.GetOutputPort())
-    trisurf.Update()
-    print("After triangulation:")
-    check_surface(trisurf)
-    vtk_polydata = trisurf
+        vtk_polydata = surf
+        print("initial surface:")
 
-    if convex: #use 3D Delaunay triangulation
-        clean = vtk.vtkCleanPolyData()
-        clean.SetInputConnection(vtk_polydata.GetOutputPort())
-        clean.Update()
-        vtk_polydata = clean
-        print("after clean:")
-        check_surface(vtk_polydata)
+        check_surface(surf)
 
-        delaunay_3d = vtk.vtkDelaunay3D()
-        delaunay_3d.SetInputData(vtk_polydata.GetOutput())
-        alpha = None
-        if alpha is not None:
-            delaunay_3d.SetAlpha(alpha)
-            delaunay_3d.SetAlphaTets(1)
-            delaunay_3d.SetAlphaLines(0)
-            delaunay_3d.SetAlphaTris(0)
-            delaunay_3d.SetAlphaVerts(0)
-        delaunay_3d.Update()
+        trisurf = vtk.vtkTriangleFilter()
+        trisurf.SetInputConnection(vtk_polydata.GetOutputPort())
+        trisurf.Update()
+        print("After triangulation:")
+        check_surface(trisurf)
+        vtk_polydata = trisurf
 
-        convex = delaunay_3d.GetOutput()
-        surface = vtk.vtkDataSetSurfaceFilter()
-        surface.SetInputData(convex)
-        surface.Update()
-        vtk_polydata = surface
+        if convex: #use 3D Delaunay triangulation
+            clean = vtk.vtkCleanPolyData()
+            clean.SetInputConnection(vtk_polydata.GetOutputPort())
+            clean.Update()
+            vtk_polydata = clean
+            print("after clean:")
+            check_surface(vtk_polydata)
 
-        print("Delaunay surface:")
-        check_surface(surface)
+            delaunay_3d = vtk.vtkDelaunay3D()
+            delaunay_3d.SetInputData(vtk_polydata.GetOutput())
+            alpha = None
+            if alpha is not None:
+                delaunay_3d.SetAlpha(alpha)
+                delaunay_3d.SetAlphaTets(1)
+                delaunay_3d.SetAlphaLines(0)
+                delaunay_3d.SetAlphaTris(0)
+                delaunay_3d.SetAlphaVerts(0)
+            delaunay_3d.Update()
 
-        # smooth the surface:
-        smoother = vtk.vtkWindowedSincPolyDataFilter()
-        smoother.SetInputConnection(vtk_polydata.GetOutputPort())
-        smoother.SetNumberOfIterations(5)
-        smoother.BoundarySmoothingOn()
-        smoother.NonManifoldSmoothingOff()
-        smoother.NormalizeCoordinatesOn()
-        smoother.Update()
-        vtk_polydata=smoother
-        print("after smoothing:")
-        check_surface(vtk_polydata)
+            convex = delaunay_3d.GetOutput()
+            surface = vtk.vtkDataSetSurfaceFilter()
+            surface.SetInputData(convex)
+            surface.Update()
+            vtk_polydata = surface
 
-    else: # no Delaunay, just surface of whatever flagged volume we had
+            print("Delaunay surface:")
+            check_surface(surface)
 
-        clean = vtk.vtkCleanPolyData()
-        clean.SetInputConnection(vtk_polydata.GetOutputPort())
-        #clean.ConvertLinesToPointsOff() # needs to be on (default)
-        clean.ConvertPolysToLinesOff() # needs to be off !
-        #clean.ConvertStripsToPolysOff() # does not seem to matter
-        clean.Update()
-        vtk_polydata = clean
-        print("after clean:")
-        check_surface(vtk_polydata)
+            # smooth the surface:
+            smoother = vtk.vtkWindowedSincPolyDataFilter()
+            smoother.SetInputConnection(vtk_polydata.GetOutputPort())
+            smoother.SetNumberOfIterations(5)
+            smoother.BoundarySmoothingOn()
+            smoother.NonManifoldSmoothingOff()
+            smoother.NormalizeCoordinatesOn()
+            smoother.Update()
+            vtk_polydata=smoother
+            print("after smoothing:")
+            check_surface(vtk_polydata)
 
-        non_manifold_edges = find_non_manifold_edges(vtk_polydata)
+        else: # no Delaunay, just surface of whatever flagged volume we had
 
-        # edge connectivity filter, outputs largest region using edge connectivity
-        # and uses non-manifold edges as barrier edges (note: some non-manifold edges may remain)
-        vtk_connectivity_filter = vtk.vtkPolyDataEdgeConnectivityFilter()
-        vtk_connectivity_filter.SetInputConnection(vtk_polydata.GetOutputPort())
-        vtk_connectivity_filter.SetSourceData(non_manifold_edges)
-        vtk_connectivity_filter.BarrierEdgesOn()
-        vtk_connectivity_filter.SetExtractionModeToLargestRegion()
-        vtk_connectivity_filter.Update()
-        vtk_polydata = vtk_connectivity_filter
-        print("after connectivity:")
-        check_surface(vtk_polydata)
+            clean = vtk.vtkCleanPolyData()
+            clean.SetInputConnection(vtk_polydata.GetOutputPort())
+            #clean.ConvertLinesToPointsOff() # needs to be on (default)
+            clean.ConvertPolysToLinesOff() # needs to be off !
+            #clean.ConvertStripsToPolysOff() # does not seem to matter
+            clean.Update()
+            vtk_polydata = clean
+            print("after clean:")
+            check_surface(vtk_polydata)
 
-        # smooth the surface:
-        smoother = vtk.vtkWindowedSincPolyDataFilter()
-        smoother.SetInputConnection(vtk_polydata.GetOutputPort())
-        smoother.SetNumberOfIterations(30)
-        smoother.BoundarySmoothingOn()
-        smoother.NonManifoldSmoothingOn()
-        smoother.NormalizeCoordinatesOn()
-        smoother.Update()
-        vtk_polydata=smoother
-        print("after smoothing:")
-        check_surface(vtk_polydata)
+            non_manifold_edges = find_non_manifold_edges(vtk_polydata)
+
+            # edge connectivity filter, outputs largest region using edge connectivity
+            # and uses non-manifold edges as barrier edges (note: some non-manifold edges may remain)
+            vtk_connectivity_filter = vtk.vtkPolyDataEdgeConnectivityFilter()
+            vtk_connectivity_filter.SetInputConnection(vtk_polydata.GetOutputPort())
+            vtk_connectivity_filter.SetSourceData(non_manifold_edges)
+            vtk_connectivity_filter.BarrierEdgesOn()
+            vtk_connectivity_filter.SetExtractionModeToLargestRegion()
+            vtk_connectivity_filter.Update()
+            vtk_polydata = vtk_connectivity_filter
+            print("after edge connectivity:")
+            check_surface(vtk_polydata)
+
+            # smooth the surface:
+            smoother = vtk.vtkWindowedSincPolyDataFilter()
+            smoother.SetInputConnection(vtk_polydata.GetOutputPort())
+            smoother.SetNumberOfIterations(30)
+            smoother.BoundarySmoothingOn()
+            smoother.NonManifoldSmoothingOn()
+            smoother.NormalizeCoordinatesOn()
+            smoother.Update()
+            vtk_polydata=smoother
+            #print("after smoothing:")
+            #check_surface(vtk_polydata)
 
 
-    vtk_normals_filter = vtk.vtkTriangleMeshPointNormals()
-    vtk_normals_filter.SetInputConnection(vtk_polydata.GetOutputPort())
-    #vtk_normals_filter.ComputeCellNormalsOn() #on
-    #vtk_normals_filter.ComputePointNormalsOff() #off
-    #vtk_normals_filter.AutoOrientNormalsOff() #off
-    #vtk_normals_filter.ConsistencyOff() #off
-    #vtk_normals_filter.SplittingOff()
-    vtk_normals_filter.Update()
-    vtk_polydata = vtk_normals_filter
-    print("after normals:") # should not change with splitting off but anyway
-    check_surface(vtk_polydata)
+        vtk_normals_filter = vtk.vtkTriangleMeshPointNormals()
+        vtk_normals_filter.SetInputConnection(vtk_polydata.GetOutputPort())
+        #vtk_normals_filter.ComputeCellNormalsOn() #on
+        #vtk_normals_filter.ComputePointNormalsOff() #off
+        #vtk_normals_filter.AutoOrientNormalsOff() #off
+        #vtk_normals_filter.ConsistencyOff() #off
+        #vtk_normals_filter.SplittingOff()
+        vtk_normals_filter.Update()
+        vtk_polydata = vtk_normals_filter
+        #print("after normals:") # should not change with splitting off but anyway
+        #check_surface(vtk_polydata)
 
-    # cell centers
-    vtk_center_filter = vtk.vtkCellCenters()
-    vtk_center_filter.SetInputData(vtk_polydata.GetOutput())
-    vtk_center_filter.Update()
-    # centers need to be added manually so that polydata doesn't lose cells (?)
-    centerArray = vtk_center_filter.GetOutput().GetPoints().GetData()
-    centerArray.SetName("Centers")
-    vtk_polydata.GetOutput().GetCellData().AddArray(centerArray)
+        # cell centers
+        vtk_center_filter = vtk.vtkCellCenters()
+        vtk_center_filter.SetInputData(vtk_polydata.GetOutput())
+        vtk_center_filter.Update()
+        # centers need to be added manually so that polydata doesn't lose cells (?)
+        centerArray = vtk_center_filter.GetOutput().GetPoints().GetData()
+        centerArray.SetName("Centers")
+        vtk_polydata.GetOutput().GetCellData().AddArray(centerArray)
 
-    # cell areas (as "Quality")
-    vtk_area_filter = vtk.vtkMeshQuality()
-    vtk_area_filter.SetInputConnection(vtk_polydata.GetOutputPort())
-    vtk_area_filter.SetTriangleQualityMeasureToArea()
-    vtk_area_filter.SetQuadQualityMeasureToArea()
-    vtk_area_filter.Update()
+        # cell areas (as "Quality")
+        vtk_area_filter = vtk.vtkMeshQuality()
+        vtk_area_filter.SetInputConnection(vtk_polydata.GetOutputPort())
+        vtk_area_filter.SetTriangleQualityMeasureToArea()
+        vtk_area_filter.SetQuadQualityMeasureToArea()
+        vtk_area_filter.Update()
 
-    if return_sdf:
-        # make signed distance function of the final surface volume
-        implicitPolyDataDistance = vtk.vtkImplicitPolyDataDistance()
-        implicitPolyDataDistance.SetInput(vtk_area_filter.GetOutput())
-        sdf = np.zeros(len(query_points))
-        for i, coord in enumerate(query_points):
-            sdf[i] = implicitPolyDataDistance.EvaluateFunction(coord)
-    else:
-        sdf = None
+        if return_sdf:
+            # make signed distance function of the final surface volume
+            implicitPolyDataDistance = vtk.vtkImplicitPolyDataDistance()
+            implicitPolyDataDistance.SetInput(vtk_area_filter.GetOutput())
+            sdf = np.zeros(len(query_points))
+            for i, coord in enumerate(query_points):
+                sdf[i] = implicitPolyDataDistance.EvaluateFunction(coord)
+        else:
+            sdf = None
+
+        results[volume_name] = [sdf, vtk_area_filter.GetOutput()]
 
     # return region flags (for .vlsv), sdf to surface (for .vlsv), surface polydata (for .vtp)
-    return final_flags, sdf, vtk_area_filter.GetOutput()
+    return results
 
 
 def main():
@@ -670,301 +695,213 @@ def main():
         "plasmasheet": True,
         "lobes": True}
 
-
-    # improvement could be made that all initial flags go to single dualgrid and separate from there
-    # but that would require none of the regions depending on the others
-
-    ########################################################################################
-    # MAGNETOPAUSE
-    if do["magnetopause"]:
-        areaname="magnetopause"
-        variable_dict = {}
-        condition_dict = []
-
-        conditions = {
-            #"vg_rho": [None, 500000], # 0.5*sw
-            "vg_connection": 0.0,
-            "vg_beta_star": [0.0, 0.7]
-        }
-
-        conditions["operator"] = "or"
-        condition_dict.append(conditions)
-
-        magnetopause_flags, magnetopause_sdf, magnetopause_surface = make_volume_and_surface(
-                                            f,
-                                            condition_dict,
-                                            variable_dict,
-                                            volume_name=areaname,
-                                            crop = [-300e6, None, None, None, None, None],
-                                            inner_boundary = True)
-
-        # save surface
-        surf_filen = outdir + areaname +"/FHA_{:07d}_".format(timeid) + areaname + "_surface.vtp"
-        writer = vtk.vtkXMLPolyDataWriter()
-        writer.SetInputData(magnetopause_surface)
-        writer.SetFileName(surf_filen)
-        writer.Write()
-
-        # save SDF
-        vlsv_writer.write_variable_info(
-            pt.calculations.VariableInfo(magnetopause_sdf, "vg_SDF_"+areaname, "-", latex="", latexunits=""), "SpatialGrid", 1,)
-
-        final_flags = magnetopause_flags # magnetosphere: 0=outside, 1=inside
+    regions = ["magnetopause", "inner_boundary", "dayside_closed", "nightside_closed", "plasmasheet", "lobes"]
 
 
-    ########################################################################################
-    # INNER BOUNDARY (coupling radius at 35.7e6 m (≈ 5.6 RE))
+    flag_dict = {}
 
-    if do["inner_boundary"]:
-        areaname = "inner_boundary"
-        condition_dict = {
+    # make the flags
+    for areaname in regions:
+        print(areaname)
+
+        ##
+        if areaname == "magnetopause" and do["magnetopause"]:
+            variable_dict = {}
+            condition_dict = []
+
+            conditions = {
+                "vg_connection": 0.0,
+                "vg_beta_star": [0.0, 0.7]
+            }
+
+            conditions["operator"] = "or"
+            condition_dict.append(conditions)
+
+            flags = make_flags(f,
+                            condition_dict,
+                            variable_dict,
+                            volume_name=areaname,
+                            crop= [-300e6, None, None, None, None, None],
+                            inner_boundary=True,)
+
+            
+            flag_dict["magnetopause"] = flags.copy()
+            final_flags = flags.copy()
+        ##
+
+        elif areaname == "inner_boundary" and do["inner_boundary"]:
+            variable_dict = {}
+            condition_dict = []
+
+            condition_dict = {
             "radius": [None, 3.57e7] # where radius is less than inner boundary radius
-        }
+            }
 
-        cells = f.read_variable("CellID")
-        coords = f.get_cell_coordinates(cells)
-        radii = np.linalg.norm(coords, axis=1)
-        variable_dict = {"radius": radii}
+            cells = f.read_variable("CellID")
+            coords = f.get_cell_coordinates(cells)
+            radii = np.linalg.norm(coords, axis=1)
+            variable_dict = {"radius": radii}
 
-        inner_flags, inner_sdf, inner_surface = make_volume_and_surface(
-                                            f,
-                                            condition_dict,
-                                            variable_dict,
-                                            volume_name=areaname,
-                                            crop = [-300e6, None, None, None, None, None],
-                                            inner_boundary=False,
-                                            return_sdf=True)
+            flags = make_flags(f,
+                            condition_dict,
+                            variable_dict,
+                            volume_name=areaname,
+                            crop = False,
+                            inner_boundary=False,)
+            
+            flag_dict["inner_boundary"] = flags.copy()
+            final_flags[flags == 1] = 2
+        ##
 
-        # save surface
-        surf_filen = outdir + areaname +"/FHA_{:07d}_".format(timeid) + areaname + "_surface.vtp"
-        writer = vtk.vtkXMLPolyDataWriter()
-        writer.SetInputData(inner_surface)
-        writer.SetFileName(surf_filen)
-        writer.Write()
+        elif areaname == "dayside_closed" and do["dayside_closed"]:
+            variable_dict = {}
+            condition_dict_1 = {
+                "vg_connection": 0,
+            }
 
-        # save SDF
-        vlsv_writer.write_variable_info(
-        pt.calculations.VariableInfo(inner_sdf, "vg_SDF_"+areaname, "-", latex="", latexunits=""), "SpatialGrid", 1,)
+            condition_dict_2 = {
+                "operator": "or",
+                ("vg_connection_coordinates_bw", "x"): [0, None],
+                ("vg_connection_coordinates_fw", "x"): [0, None]
+            }
 
-        # inner boundary inside region flag: 2
-        final_flags[inner_flags == 1] = 2
+            condition_dict = [condition_dict_1, condition_dict_2] # between multiple dicts operator is "and"
+            # -> final conditions: where vg_connection is 0 AND (connection_coords_bw[0] > 0 OR connection_coords_fw[0] > 0)
 
-    ########################################################################################
-    # DAYSIDE
-    if do["dayside_closed"]:
-        areaname = "dayside_closed"
-        variable_dict = {}
-        condition_dict_1 = {
-            "vg_connection": 0,
-        }
+            flags = make_flags(f,
+                            condition_dict,
+                            variable_dict,
+                            volume_name=areaname,
+                            crop= [-300e6, None, None, None, None, None],
+                            inner_boundary=True,)
+            
+            flag_dict["dayside_closed"] = flags.copy()
+            final_flags[flags == 1] = 3
+        ##
+        
+        elif areaname == "nightside_closed" and do["nightside_closed"]:
+            variable_dict = {}
+            condition_dict_1 = {
+                "vg_connection": 0,
+            }
 
-        condition_dict_2 = {
-            "operator": "or",
-            ("vg_connection_coordinates_bw", "x"): [0, None],
-            ("vg_connection_coordinates_fw", "x"): [0, None]
-        }
+            condition_dict_2 = {
+                "operator": "or",
+                ("vg_connection_coordinates_bw", "x"): [None, 0],
+                ("vg_connection_coordinates_fw", "x"): [None, 0]
+            }
 
-        condition_dict = [condition_dict_1, condition_dict_2] # between multiple dicts operator is "and"
-        # -> final conditions: where vg_connection is 0 AND (connection_coords_bw[0] > 0 OR connection_coords_fw[0] > 0)
+            condition_dict = [condition_dict_1, condition_dict_2]
 
-        dayside_flags,dayside_sdf, dayside_surface = make_volume_and_surface(
-                                            f,
-                                            condition_dict,
-                                            variable_dict,
-                                            volume_name=areaname,
-                                            crop = [-300e6, None, None, None, None, None],
-                                            inner_boundary = True,
-                                            return_sdf=True)
+            flags = make_flags(f,
+                            condition_dict,
+                            variable_dict,
+                            volume_name=areaname,
+                            crop= [-300e6, None, None, None, None, None],
+                            inner_boundary=True,)
+            
+            flag_dict["nightside_closed"] = flags.copy()
+            final_flags[flags == 1] = 4
+        ##
 
-        # save surface
-        surf_filen = outdir + areaname +"/FHA_{:07d}_".format(timeid) + areaname + "_surface.vtp"
-        writer = vtk.vtkXMLPolyDataWriter()
-        writer.SetInputData(dayside_surface) # check this
-        writer.SetFileName(surf_filen)
-        writer.Write()
+        elif areaname == "plasmasheet" and do["plasmasheet"]:
+            variable_dict = {}
+            condition_dict = {}
 
-        # save SDF
-        vlsv_writer.write_variable_info(
-            pt.calculations.VariableInfo(dayside_sdf, "vg_SDF_"+areaname, "-", latex="", latexunits=""), "SpatialGrid", 1,)
+            conditions = {"operator":"and", 
+                "vg_beta": [0.1, None], # PSBL > 0,1, plasmasheet beta >> 1
+                "vg_connection": [0.1, None]} # not in closed-closed region
 
-        # dayside closed region flag: 3
-        final_flags[dayside_flags == 1] = 3
+            #variable_dict["SDF_magnetopause"] = magnetopause_sdf
+            #conditions_SDF_mpause = {"SDF_magnetopause": [None, 0.0]}  # SDF < 0: inside magnetopause surface
 
-    ########################################################################################
-    # CLOSED REGION NIGHTSIDE
-    if do["nightside_closed"]:
-        areaname = "nightside_closed"
-        variable_dict = {}
-        condition_dict_1 = {
-            "vg_connection": 0,
-        }
+            # use initial flags for conditions
+            variable_dict["mpause_flags"] = flag_dict["magnetopause"]
+            conditions_mpause = {"mpause_flags": 1}
 
-        condition_dict_2 = {
-            "operator": "or",
-            ("vg_connection_coordinates_bw", "x"): [None, 0],
-            ("vg_connection_coordinates_fw", "x"): [None, 0]
-        }
+            condition_dict = [conditions, conditions_mpause] #, conditions_SDF_dayside, conditions_SDF_nightside]
 
-        condition_dict = [condition_dict_1, condition_dict_2]
+            flags = make_flags(f,
+                            condition_dict,
+                            variable_dict,
+                            volume_name=areaname,
+                            crop= [-300e6, None, None, None, None, None],
+                            inner_boundary=True,)
+            
+            flag_dict["plasmasheet"] = flags.copy()
+            final_flags[flags == 1] = 5
+        ##
 
-        nightside_flags, nightside_sdf, nightside_surface = make_volume_and_surface(
-                                            f,
-                                            condition_dict,
-                                            variable_dict,
-                                            volume_name=areaname,
-                                            crop = [-300e6, None, None, None, None, None],
-                                            inner_boundary = True,
-                                            )
-
-        # save surface
-        surf_filen = outdir + areaname +"/FHA_{:07d}_".format(timeid) + areaname + "_surface.vtp"
-        writer = vtk.vtkXMLPolyDataWriter()
-        writer.SetInputData(nightside_surface)
-        writer.SetFileName(surf_filen)
-        writer.Write()
-
-        # save SDF
-        vlsv_writer.write_variable_info(
-            pt.calculations.VariableInfo(nightside_sdf, "vg_SDF_"+areaname, "-", latex="", latexunits=""), "SpatialGrid", 1,)
-
-        # nightside closed region flag: 4
-        final_flags[nightside_flags == 1] = 4
-
-    ########################################################################################
-    # PLASMASHEET
-    if do["plasmasheet"]:
-        areaname="plasmasheet"
-        variable_dict = {}
-        condition_dict = {}
-
-        conditions = {"operator":"and", 
-            "vg_beta": [0.1, None], # PSBL > 0,1, plasmasheet beta >> 1
-            "vg_connection": [0.1, None]} # not in closed-closed region
-
-        #variable_dict["SDF_magnetopause"] = magnetopause_sdf
-        #conditions_SDF_mpause = {"SDF_magnetopause": [None, 0.0]}  # SDF < 0: inside magnetopause surface
-
-        # use initial flags for condition as long as SDFs are broken
-        variable_dict[mpause_flags] = mangetopause_flags
-        conditions_mpause = {"mpause_flags": 1.0}
-
-        #variable_dict["SDF_dayside_closed"] = dayside_sdf
-        #conditions_SDF_dayside = {"SDF_dayside_closed": [0.0, None]} # SDF > 0: outside closed regions
-        #variable_dict["SDF_nightside_closed"] = nightside_sdf
-        #conditions_SDF_nightside = {"SDF_nightside_closed": [0.0, None]}
-
-        condition_dict = [conditions, conditions_mpause] #, conditions_SDF_dayside, conditions_SDF_nightside]
-
-        plasmasheet_flags, plasmasheet_sdf, plasmasheet_surface = make_volume_and_surface(
-                                                                    f,
-                                                                    condition_dict,
-                                                                    variable_dict,
-                                                                    volume_name=areaname,
-                                                                    inner_boundary = True)
-
-        # save surface
-        surf_filen = outdir + areaname +"/FHA_{:07d}_".format(timeid) + areaname + "_surface.vtp"
-        writer = vtk.vtkXMLPolyDataWriter()
-        writer.SetInputData(plasmasheet_surface) # check this
-        writer.SetFileName(surf_filen)
-        writer.Write()
-
-        # save SDF
-        vlsv_writer.write_variable_info(
-            pt.calculations.VariableInfo(plasmasheet_sdf, "vg_SDF_"+areaname, "-", latex="", latexunits=""), "SpatialGrid", 1,)
-
-        # plasmasheet region flag: 5
-        final_flags[plasmasheet_flags == 1] = 5
-
-
-    ########################################################################################
-    # LOBES
-    if do["lobes"]:
-        areaname = "lobes" # inside magnetopause, outside plasmasheet and closed-closed fieldlines
-
-        conditions = {"operator": "and",
+        elif areaname == "lobes" and do["lobes"]:
+            variable_dict = {}
+            conditions = {"operator": "and",
                             "vg_connection": [0.1, None], # not in closed-closed region
                             "vg_beta": [None, 0.1]} # reverese of plasmasheet/PSBL beta
 
-        #variable_dict["SDF_magnetopause"] = magnetopause_sdf
-        #conditions_SDF = {"SDF_magnetopause": [None, 0.0]}
+            #variable_dict["SDF_magnetopause"] = magnetopause_sdf
+            #conditions_SDF = {"SDF_magnetopause": [None, 0.0]}
 
-        # use initial flags for condition as long as SDFs are broken
-        variable_dict[mpause_flags] = mangetopause_flags
-        conditions_mpause = {"mpause_flags": 1.0}
+            # use initial flags for condition as long as SDFs are broken
+            variable_dict["mpause_flags"] = flag_dict["magnetopause"]
+            conditions_mpause = {"mpause_flags": 1}
 
-        #variable_dict["SDF_dayside_closed"] = dayside_sdf
-        #conditions_SDF_dayside = {"SDF_dayside_closed": [0.0, None]} # SDF > 0: outside closed regions
-        #variable_dict["SDF_nightside_closed"] = nightside_sdf
-        #conditions_SDF_nightside = {"SDF_nightside_closed": [0.0, None]}
+            # separate north and south lobes
+            areaname = "lobe_N"
+            condition_dict_N = [conditions, conditions_mpause, {("vg_b_vol", "x"): [0.0, None]}]
 
-        #variable_dict["SDF_plasmasheet"] = plasmasheet_sdf
-        #conditions_SDF3 = {"SDF_plasmasheet": [0.0, None]}
+            flags = make_flags(f,
+                            condition_dict_N,
+                            variable_dict,
+                            volume_name=areaname,
+                            crop= [-300e6, None, None, None, None, None],
+                            inner_boundary=True,)
+            
+            flag_dict["lobe_N"] = flags.copy()
+            final_flags[flags == 1] = 6
 
-        # separate north and south lobes
-        areaname = "lobe_N"
-        #condition_dict_N = [conditions_SDF, conditions_SDF_dayside, conditions_SDF_nightside, conditions_SDF3, {("vg_b_vol", "x"): [0.0, None]}]
-        condition_dict_N = [conditions, conditions_mpause, {("vg_b_vol", "x"): [0.0, None]}]
+            areaname="lobe_S"
+            condition_dict_S = [conditions, conditions_mpause, {("vg_b_vol", "x"): [None, 0.0]}]
 
-        lobe_N_flags, lobe_N_sdf, lobe_N_surface = make_volume_and_surface(
-                                                        f,
-                                                        condition_dict_N,
-                                                        variable_dict,
-                                                        volume_name=areaname,
-                                                        inner_boundary = True)
+            flags = make_flags(f,
+                            condition_dict_S,
+                            variable_dict,
+                            volume_name=areaname,
+                            crop= [-300e6, None, None, None, None, None],
+                            inner_boundary=True,)
+            
+            flag_dict["lobe_S"] = flags.copy()
+            final_flags[flags == 1] = 7
+
+    
+
+    # make the volumes and surfaces
+    # results in dict as areaname: [sdf, polydata]
+
+    result_dict = make_volume_and_surface(
+                    f,
+                    flag_dict,
+                    return_sdf = True)
+
+
+    # save SDFs and polydatas
+
+    for areaname in result_dict.keys():
 
         # save surface
         surf_filen = outdir + areaname +"/FHA_{:07d}_".format(timeid) + areaname + "_surface.vtp"
         writer = vtk.vtkXMLPolyDataWriter()
-        writer.SetInputData(lobe_N_surface)
+        writer.SetInputData(result_dict[areaname][1])
         writer.SetFileName(surf_filen)
         writer.Write()
 
         # save SDF
         vlsv_writer.write_variable_info(
-            pt.calculations.VariableInfo(lobe_N_sdf, "vg_SDF_"+areaname, "-", latex="", latexunits=""), "SpatialGrid", 1,)
-
-        # Northern lobe region flag: 6
-        final_flags[lobe_N_flags == 1] = 6
+            pt.calculations.VariableInfo(result_dict[areaname][0], "vg_SDF_"+areaname, "-", latex="", latexunits=""), "SpatialGrid", 1,)
 
 
-        areaname="lobe_S"
-        condition_dict_S = [conditions, conditions_mpause, {("vg_b_vol", "x"): [None, 0.0]}]
-        lobe_S_flags, lobe_S_sdf, lobe_S_surface = make_volume_and_surface(
-                                                        f,
-                                                        condition_dict_S,
-                                                        variable_dict,
-                                                        volume_name=areaname,
-                                                        inner_boundary = True,)
-
-        # save surface
-        surf_filen = outdir + areaname +"/FHA_{:07d}_".format(timeid) + areaname + "_surface.vtp"
-        writer = vtk.vtkXMLPolyDataWriter()
-        writer.SetInputData(lobe_S_surface)
-        writer.SetFileName(surf_filen)
-        writer.Write()
-
-        # save SDF
-        vlsv_writer.write_variable_info(
-            pt.calculations.VariableInfo(lobe_S_sdf, "vg_SDF_"+areaname, "-", latex="", latexunits=""), "SpatialGrid", 1,)
-
-        # Southern lobe region flag: 7
-        final_flags[lobe_S_flags == 1] = 7
-
-    ########################################################################################
-
-    ## save all initial flags to single .vlsv variable (to do from SDFs)
-    # 0 = outside magnetosphere
-    # 1 = magnetosphere (magnetopause inner region) (should not exist in final flags if inner regions fill the magnetosphere)
-    # 2 = inner boundary inner region
-    # 3 = dayside closed
-    # 4 = nightside closed
-    # 5 = plasmasheet?
-    # 6 = Northern lobe
-    # 7 = Southern lobe
-
+    # save initial flags
     vlsv_writer.write_variable_info(
-        pt.calculations.VariableInfo(final_flags, "vg_regions", "-", latex="", latexunits=""), "SpatialGrid", 1,)
+        pt.calculations.VariableInfo(final_flags, "vg_regions_flags", "-", latex="", latexunits=""), "SpatialGrid", 1,)
 
 
 
